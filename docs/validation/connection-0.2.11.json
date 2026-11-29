@@ -1,0 +1,188 @@
+{
+  "client": "0.2.11",
+  "server": "0.1.22",
+  "date": "2026-11-29",
+  "browser": {
+    "completed": true,
+    "environment": "loopback; temporary database; muted headless desktop",
+    "web": "web-0211-final",
+    "server": "hdserver-0122.exe",
+    "checks": {
+      "desktop_form_login_and_channel": true,
+      "two_player_match_and_bidirectional_chat": true,
+      "lost_move_success_retried_once_without_double_movement_or_reconnect": {
+        "request_id": "0f30cd0460a265a3cbe12203-8",
+        "socket_count": 1,
+        "before": {
+          "x": 1256,
+          "move_spent": 0,
+          "move_sequence": 0
+        },
+        "after": {
+          "x": 1266,
+          "move_spent": 0.30000000000000004,
+          "move_sequence": 4
+        }
+      },
+      "keyboard_charged_shot_and_F9": true,
+      "short_silence_preserves_socket": {
+        "before": 1,
+        "after": 1
+      },
+      "18s_renderer_stall_preserves_direct_socket": {
+        "before": 1,
+        "after": 1,
+        "packets_before": 29,
+        "packets_after": 32
+      },
+      "offline_recovery_preserves_room_battle_and_chat": {
+        "offline": {
+          "command_busy": false,
+          "failures": 26,
+          "last_disconnect": "stream_probe_timeout",
+          "last_disconnect_at": 121157,
+          "last_failure": "transport_4",
+          "probe_busy": false,
+          "reconnects": 1,
+          "request_fallbacks": 1,
+          "rtt_ms": 76,
+          "scene": "battle",
+          "silent_ms": 19150,
+          "start_pending": "",
+          "stream_bytes": 43767,
+          "stream_generation": 1,
+          "stream_packets": 43,
+          "successes": 89,
+          "transport": "http"
+        },
+        "recovered": {
+          "command_busy": false,
+          "failures": 0,
+          "last_disconnect": "stream_probe_timeout",
+          "last_disconnect_at": 121157,
+          "last_failure": "transport_4",
+          "probe_busy": false,
+          "reconnects": 1,
+          "request_fallbacks": 1,
+          "rtt_ms": 76,
+          "scene": "battle",
+          "silent_ms": 534,
+          "start_pending": "",
+          "stream_bytes": 53060,
+          "stream_generation": 2,
+          "stream_packets": 47,
+          "successes": 99,
+          "transport": "websocket"
+        },
+        "recovery_seconds": 0.594,
+        "connections_before": 1,
+        "connections_after": 2
+      },
+      "settlement_return_auto_ready_and_second_match": {
+        "rewards": [
+          3000,
+          1500
+        ]
+      }
+    },
+    "errors": []
+  },
+  "native_transport": {
+    "certificate_reused": true,
+    "checks": 4,
+    "frames_during_timeout": 5384,
+    "http_304_clears_failure_history": true,
+    "passed": true
+  },
+  "native_gameplay": {
+    "passed": true,
+    "server": "0.1.22",
+    "client": "Windows",
+    "private_desktop": true,
+    "audio": "Dummy",
+    "sp_by_turn": [
+      [
+        100,
+        100
+      ],
+      [
+        150,
+        100
+      ],
+      [
+        150,
+        150
+      ],
+      [
+        200,
+        150
+      ],
+      [
+        200,
+        200
+      ],
+      [
+        200,
+        200
+      ],
+      [
+        200,
+        200
+      ]
+    ],
+    "result_labels": [
+      "+3000 G",
+      "+1500 G"
+    ],
+    "gold_delta": [
+      3000,
+      1500
+    ],
+    "xp_delta": [
+      60,
+      20
+    ],
+    "new_match_start_sp": [
+      100,
+      100
+    ]
+  },
+  "go": {
+    "server_version": "0.1.22",
+    "platform": "go1.26.0 windows/amd64",
+    "full_suite": {
+      "command": "go test -count=1 ./...",
+      "exit_code": 0,
+      "package_seconds": 10.45
+    },
+    "vet": {
+      "command": "go vet ./...",
+      "exit_code": 0
+    },
+    "slow_response_regression": {
+      "command": "go test -count=5 -v -run ^TestSlowStateResponseDoesNotBlockOtherRoom$ ./...",
+      "exit_code": 0,
+      "distinct_rooms": true,
+      "uncompressed_http": true,
+      "other_room_returned_200_while_first_response_still_blocked": true,
+      "other_room_microseconds_observed": [
+        497,
+        499,
+        0,
+        0,
+        0
+      ],
+      "timing_note": "Windows timer granularity can report zero for a fast local request. The assertion checks ordering, independent of measured time.",
+      "first_room_snapshot_consistent_after_live_round_changed": true
+    },
+    "race": {
+      "result": "not_run",
+      "reason": "CGO_ENABLED=1 failed to build runtime/cgo: gcc is not installed on PATH."
+    },
+    "baseline_report": ".tools/qa/local-play-20261129-server/slow-writer.json",
+    "scope": "Local Go tests only. They prove the shared-lock defect and its fix, not the cause of a specific production disconnection."
+  },
+  "engine_errors": [],
+  "physical_phone_retested": false,
+  "graphics_or_weapon_changes": false
+}

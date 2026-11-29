@@ -4,14 +4,30 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
 )
+
+// Callers supply fixed event names and numeric timings, never peer-supplied
+// close reasons, credentials, names or addresses.
+var diagnosticLast sync.Map
+
+func gameNetDiagnostic(event, format string, args ...any) {
+	now := time.Now()
+	last, loaded := diagnosticLast.LoadOrStore(event, now)
+	if loaded && (now.Sub(last.(time.Time)) < 30*time.Second || !diagnosticLast.CompareAndSwap(event, last, now)) {
+		return
+	}
+	log.Printf("game_net event=%s "+format, append([]any{event}, args...)...)
+}
 
 // Receipts are session-scoped and survive socket replacement. Replaying a
 // receipt returns the CURRENT snapshot, never an old battle or inventory.
@@ -99,6 +115,7 @@ func (a *api) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.CloseNow()
 	conn.SetReadLimit(64 * 1024)
+	connected := time.Now()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	authCtx, done := context.WithTimeout(ctx, 8*time.Second)
@@ -131,7 +148,19 @@ func (a *api) stream(w http.ResponseWriter, r *http.Request) {
 		}
 		c, d := context.WithTimeout(ctx, 5*time.Second)
 		defer d()
-		return conn.Write(c, websocket.MessageText, data) == nil
+		started := time.Now()
+		err = conn.Write(c, websocket.MessageText, data)
+		elapsed := time.Since(started)
+		if err != nil {
+			if ctx.Err() == nil {
+				gameNetDiagnostic("ws_write_error", "age_ms=%d bytes=%d write_ms=%d timeout=%t close_code=%d", time.Since(connected).Milliseconds(), len(data), elapsed.Milliseconds(), errors.Is(err, context.DeadlineExceeded), websocket.CloseStatus(err))
+			}
+			return false
+		}
+		if elapsed >= 500*time.Millisecond {
+			gameNetDiagnostic("ws_slow_write", "age_ms=%d bytes=%d write_ms=%d", time.Since(connected).Milliseconds(), len(data), elapsed.Milliseconds())
+		}
+		return true
 	}
 	if !authenticated() {
 		send(streamReply{ID: auth.ID, Status: 401, Data: sessionError()})
@@ -146,10 +175,15 @@ func (a *api) stream(w http.ResponseWriter, r *http.Request) {
 		for {
 			_, data, e := conn.Read(ctx)
 			if e != nil {
+				code := websocket.CloseStatus(e)
+				if ctx.Err() == nil && code != websocket.StatusNormalClosure && code != websocket.StatusGoingAway {
+					gameNetDiagnostic("ws_read_error", "age_ms=%d close_code=%d", time.Since(connected).Milliseconds(), code)
+				}
 				return
 			}
 			var in streamRequest
 			if json.Unmarshal(data, &in) != nil {
+				gameNetDiagnostic("ws_invalid_message", "age_ms=%d bytes=%d", time.Since(connected).Milliseconds(), len(data))
 				return
 			}
 			select {
@@ -182,17 +216,17 @@ func (a *api) stream(w http.ResponseWriter, r *http.Request) {
 		if in.Conditional && in.ETag != "" {
 			req.Header.Set("If-None-Match", in.ETag)
 		}
-		capture := httptest.NewRecorder()
+		capture := &bufferedJSON{parent: httptest.NewRecorder()}
 		if in.Path == "/api/state" {
 			a.state(capture, req)
 		} else {
 			a.command(capture, req)
 		}
-		reply.Status = capture.Code
+		reply.Status = capture.status
 		reply.ETag = capture.Header().Get("ETag")
 		if reply.Status == 304 {
 			reply.Data = map[string]any{"unchanged": true}
-		} else if func() error { reply.Data = nil; return json.Unmarshal(capture.Body.Bytes(), &reply.Data) }() != nil {
+		} else if func() error { reply.Data = nil; return json.Unmarshal(capture.body.Bytes(), &reply.Data) }() != nil {
 			reply.Status = 500
 			reply.Data = map[string]any{"error": "状态读取失败"}
 		}
@@ -247,6 +281,7 @@ func (a *api) stream(w http.ResponseWriter, r *http.Request) {
 			lastSend = time.Now()
 		case <-ticker.C:
 			if time.Since(lastClient) > 40*time.Second {
+				gameNetDiagnostic("ws_client_idle", "age_ms=%d idle_ms=%d", time.Since(connected).Milliseconds(), time.Since(lastClient).Milliseconds())
 				return
 			}
 			a.world.mu.Lock()

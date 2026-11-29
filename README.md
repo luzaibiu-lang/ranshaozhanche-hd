@@ -6,7 +6,7 @@
 
 **保留经典战车与回合制炮战，用 Godot 与 Go 重建宽屏联机体验。**
 
-![Version 0.2.10](https://img.shields.io/badge/Version-0.2.10-blue)
+![Version 0.2.11](https://img.shields.io/badge/Version-0.2.11-blue)
 ![Godot 4.5.1](https://img.shields.io/badge/Godot-4.5.1-478CBF?logo=godotengine&logoColor=white)
 ![Go 1.26](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)
 ![Windows 与 Web](https://img.shields.io/badge/Platform-Windows%20%7C%20Web-0078D4)
@@ -20,7 +20,7 @@
 
 ## 项目介绍
 
-当前规则更新为 Go 服务端 **0.1.21**：开局 100 SP，完成行动恢复 50 SP，上限 200；胜利 3000/失败 1500 金币。Windows/Web 客户端继续使用 **0.2.10**，无需重新下载资源。实现、验收和发布交接见 [SP 与金币调整](docs/BALANCE_HANDOFF.md)。
+当前版本为 Windows/Web **0.2.11**、Go 服务端 **0.1.22**。修复单条移动回包丢失导致误断链、浏览器暂停后误重连，以及慢 HTTP 响应阻塞其他房间的问题。实现、验收和发布交接见 [连接恢复说明](docs/CONNECTION_RECOVERY.md)。开局 100 SP、完成行动恢复 50 SP、上限 200，胜利 3000/失败 1500 金币，规则见 [数值交接](docs/BALANCE_HANDOFF.md)。
 
 燃烧战车 HD 使用 Godot 4 同时构建 Windows 客户端和网页版。玩家在游戏内注册、登录并进入同一套 Go 对战服务。两个平台共享角色、背包、房间和战斗进度。
 

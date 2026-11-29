@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type bufferedJSON struct {
@@ -25,6 +26,33 @@ func (w *bufferedJSON) Write(data []byte) (int, error) {
 		w.status = 200
 	}
 	return w.body.Write(data)
+}
+
+// Room and battle pointers are live. Finish encoding under the lock, then let
+// slow HTTP writes proceed independently of every room and the tick loop.
+func (a *api) withWorldJSON(w http.ResponseWriter, operation string, encode func(http.ResponseWriter)) {
+	capture, buffered := w.(*bufferedJSON)
+	if !buffered {
+		capture = &bufferedJSON{parent: w}
+	}
+	start := time.Now()
+	a.world.mu.Lock()
+	locked := time.Now()
+	func() {
+		defer a.world.mu.Unlock()
+		encode(capture)
+	}()
+	elapsed := time.Since(locked)
+	wait := locked.Sub(start)
+	if wait >= 500*time.Millisecond || elapsed >= 500*time.Millisecond {
+		gameNetDiagnostic("slow_state", "op=%s wait_ms=%d locked_ms=%d bytes=%d", operation, wait.Milliseconds(), elapsed.Milliseconds(), capture.body.Len())
+	}
+	if !buffered {
+		w.WriteHeader(capture.status)
+		if capture.body.Len() != 0 {
+			w.Write(capture.body.Bytes())
+		}
+	}
 }
 
 // A trajectory is immutable data repeated in room snapshots. Compress API

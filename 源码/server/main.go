@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-const version = "0.1.21"
+const version = "0.1.22"
 
 //go:embed gm.html
 var gmHTML string
@@ -248,132 +248,146 @@ func (a *api) logout(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	a.world.mu.Lock()
-	defer a.world.mu.Unlock()
-	id, ok := a.identify(r)
-	if ok {
-		a.world.leave(id)
-		delete(a.world.presence, id)
-		a.world.version++
-	}
-	t := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if e := a.world.store.revokeSession(t); e != nil {
-		writeError(w, 500, "退出失败，请重试")
-		return
-	}
-	delete(a.world.sessions, t)
-	jsonOut(w, 200, map[string]any{"ok": true})
+	a.withWorldJSON(w, "logout", func(w http.ResponseWriter) {
+		id, ok := a.identify(r)
+		if ok {
+			a.world.leave(id)
+			delete(a.world.presence, id)
+			a.world.version++
+		}
+		t := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if e := a.world.store.revokeSession(t); e != nil {
+			writeError(w, 500, "退出失败，请重试")
+			return
+		}
+		delete(a.world.sessions, t)
+		jsonOut(w, 200, map[string]any{"ok": true})
+	})
 }
 func (a *api) state(w http.ResponseWriter, r *http.Request) {
-	a.world.mu.Lock()
-	defer a.world.mu.Unlock()
-	id, ok := a.identify(r)
-	if !ok {
-		a.writeSessionError(w, r)
-		return
-	}
-	if room, m := a.world.roomFor(id); room != nil && m != nil {
-		m.Seen = time.Now()
-	}
-	a.world.touchPresence(id)
-	etag := fmt.Sprintf("\"hd-%s-%d\"", a.world.epoch, a.world.version)
-	w.Header().Set("ETag", etag)
-	if r.Header.Get("If-None-Match") == etag {
-		w.WriteHeader(304)
-		return
-	}
-	state, e := a.world.snapshot(id)
-	if e != nil {
-		writeError(w, 500, "读取玩家资料失败")
-		return
-	}
-	jsonOut(w, 200, state)
+	a.withWorldJSON(w, "state", func(w http.ResponseWriter) {
+		id, ok := a.identify(r)
+		if !ok {
+			a.writeSessionError(w, r)
+			return
+		}
+		if room, m := a.world.roomFor(id); room != nil && m != nil {
+			m.Seen = time.Now()
+		}
+		a.world.touchPresence(id)
+		etag := fmt.Sprintf("\"hd-%s-%d\"", a.world.epoch, a.world.version)
+		w.Header().Set("ETag", etag)
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(304)
+			return
+		}
+		state, e := a.world.snapshot(id)
+		if e != nil {
+			writeError(w, 500, "读取玩家资料失败")
+			return
+		}
+		jsonOut(w, 200, state)
+	})
 }
 func (a *api) command(w http.ResponseWriter, r *http.Request) {
 	var c Command
 	if !readJSON(w, r, &c) {
 		return
 	}
-	a.world.mu.Lock()
-	defer a.world.mu.Unlock()
-	id, ok := a.identify(r)
-	if !ok {
-		a.writeSessionError(w, r)
-		return
-	}
-	if status, message := a.applyCommand(id, c); status != 200 {
-		writeError(w, status, message)
-		return
-	}
-	state, e := a.world.snapshot(id)
-	if e != nil {
-		writeError(w, 500, "读取状态失败")
-		return
-	}
-	jsonOut(w, 200, state)
+	a.withWorldJSON(w, "command", func(w http.ResponseWriter) {
+		id, ok := a.identify(r)
+		if !ok {
+			a.writeSessionError(w, r)
+			return
+		}
+		if status, message := a.applyCommand(id, c); status != 200 {
+			writeError(w, status, message)
+			return
+		}
+		state, e := a.world.snapshot(id)
+		if e != nil {
+			writeError(w, 500, "读取状态失败")
+			return
+		}
+		jsonOut(w, 200, state)
+	})
 }
 func (a *api) gm(w http.ResponseWriter, r *http.Request) {
 	supplied := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	a.world.mu.Lock()
-	defer a.world.mu.Unlock()
-	expires, sessionOK := a.adminSessions[sessionHash(supplied)]
-	if a.admin == "" || (!hmac.Equal([]byte(supplied), []byte(a.admin)) && !(sessionOK && time.Now().Before(expires))) {
-		writeError(w, 401, "管理员凭据无效")
-		return
+	authorized := func() bool {
+		expires, sessionOK := a.adminSessions[sessionHash(supplied)]
+		return a.admin != "" && (hmac.Equal([]byte(supplied), []byte(a.admin)) || sessionOK && time.Now().Before(expires))
 	}
-	if r.URL.Path == "/gm/api/action" {
-		var in struct {
-			Action string `json:"action"`
-			Player int64  `json:"player"`
-			Amount int    `json:"amount"`
-			Room   int    `json:"room"`
+	var in struct {
+		Action string `json:"action"`
+		Player int64  `json:"player"`
+		Amount int    `json:"amount"`
+		Room   int    `json:"room"`
+	}
+	action := r.URL.Path == "/gm/api/action"
+	if action {
+		// Authorize before reading the body, then check expiry again before use.
+		a.world.mu.Lock()
+		ok := authorized()
+		a.world.mu.Unlock()
+		if !ok {
+			writeError(w, 401, "管理员凭据无效")
+			return
 		}
 		if !readJSON(w, r, &in) {
 			return
 		}
-		switch in.Action {
-		case "add_gold":
-			if e := a.world.store.addGold(in.Player, in.Amount); e != nil {
-				writeError(w, 400, e.Error())
-				return
-			}
-		case "end_match":
-			room := a.world.rooms[in.Room]
-			if room == nil || room.Battle == nil {
-				writeError(w, 400, "对局不存在")
-				return
-			}
-			a.world.finish(room, -1, "管理员结束了本局对战")
-		case "close_room":
-			room := a.world.rooms[in.Room]
-			if room != nil {
-				delete(a.world.rooms, room.ID)
-			}
-		default:
-			writeError(w, 400, "未知管理操作")
+	}
+	a.withWorldJSON(w, "gm", func(w http.ResponseWriter) {
+		if !authorized() {
+			writeError(w, 401, "管理员凭据无效")
 			return
 		}
-		a.world.version++
-	}
-	rooms := []*Room{}
-	for _, room := range a.world.rooms {
-		rooms = append(rooms, room)
-	}
-	rows, e := a.world.store.db.Query("SELECT id,name,gold,wins,games FROM players ORDER BY id DESC LIMIT 300")
-	if e != nil {
-		writeError(w, 500, "无法读取数据")
-		return
-	}
-	players := []map[string]any{}
-	for rows.Next() {
-		var id int64
-		var name string
-		var gold, wins, games int
-		rows.Scan(&id, &name, &gold, &wins, &games)
-		players = append(players, map[string]any{"id": id, "name": name, "gold": gold, "wins": wins, "games": games})
-	}
-	rows.Close()
-	jsonOut(w, 200, map[string]any{"ok": true, "players": players, "rooms": rooms})
+		if action {
+			switch in.Action {
+			case "add_gold":
+				if e := a.world.store.addGold(in.Player, in.Amount); e != nil {
+					writeError(w, 400, e.Error())
+					return
+				}
+			case "end_match":
+				room := a.world.rooms[in.Room]
+				if room == nil || room.Battle == nil {
+					writeError(w, 400, "对局不存在")
+					return
+				}
+				a.world.finish(room, -1, "管理员结束了本局对战")
+			case "close_room":
+				room := a.world.rooms[in.Room]
+				if room != nil {
+					delete(a.world.rooms, room.ID)
+				}
+			default:
+				writeError(w, 400, "未知管理操作")
+				return
+			}
+			a.world.version++
+		}
+		rooms := []*Room{}
+		for _, room := range a.world.rooms {
+			rooms = append(rooms, room)
+		}
+		rows, e := a.world.store.db.Query("SELECT id,name,gold,wins,games FROM players ORDER BY id DESC LIMIT 300")
+		if e != nil {
+			writeError(w, 500, "无法读取数据")
+			return
+		}
+		players := []map[string]any{}
+		for rows.Next() {
+			var id int64
+			var name string
+			var gold, wins, games int
+			rows.Scan(&id, &name, &gold, &wins, &games)
+			players = append(players, map[string]any{"id": id, "name": name, "gold": gold, "wins": wins, "games": games})
+		}
+		rows.Close()
+		jsonOut(w, 200, map[string]any{"ok": true, "players": players, "rooms": rooms})
+	})
 }
 func (a *api) gmLogin(w http.ResponseWriter, r *http.Request) {
 	var in struct {
@@ -383,33 +397,33 @@ func (a *api) gmLogin(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	a.world.mu.Lock()
-	defer a.world.mu.Unlock()
-	host, _, _ := net.SplitHostPort(r.RemoteAddr)
-	key := "gm:" + host
-	recent := []time.Time{}
-	for _, t := range a.rates[key] {
-		if time.Since(t) < time.Minute {
-			recent = append(recent, t)
+	a.withWorldJSON(w, "gm_login", func(w http.ResponseWriter) {
+		host, _, _ := net.SplitHostPort(r.RemoteAddr)
+		key := "gm:" + host
+		recent := []time.Time{}
+		for _, t := range a.rates[key] {
+			if time.Since(t) < time.Minute {
+				recent = append(recent, t)
+			}
 		}
-	}
-	if len(recent) >= 10 {
-		writeError(w, 429, "操作频繁，请稍后再试")
-		return
-	}
-	a.rates[key] = append(recent, time.Now())
-	if in.Name != "admin" || a.admin == "" || !hmac.Equal([]byte(in.Password), []byte(a.admin)) {
-		writeError(w, 401, "管理员账号或密码错误")
-		return
-	}
-	credential := token()
-	for hash, expires := range a.adminSessions {
-		if time.Now().After(expires) {
-			delete(a.adminSessions, hash)
+		if len(recent) >= 10 {
+			writeError(w, 429, "操作频繁，请稍后再试")
+			return
 		}
-	}
-	a.adminSessions[sessionHash(credential)] = time.Now().Add(8 * time.Hour)
-	jsonOut(w, 200, map[string]any{"ok": true, "token": credential})
+		a.rates[key] = append(recent, time.Now())
+		if in.Name != "admin" || a.admin == "" || !hmac.Equal([]byte(in.Password), []byte(a.admin)) {
+			writeError(w, 401, "管理员账号或密码错误")
+			return
+		}
+		credential := token()
+		for hash, expires := range a.adminSessions {
+			if time.Now().After(expires) {
+				delete(a.adminSessions, hash)
+			}
+		}
+		a.adminSessions[sessionHash(credential)] = time.Now().Add(8 * time.Hour)
+		jsonOut(w, 200, map[string]any{"ok": true, "token": credential})
+	})
 }
 func (a *api) gmPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

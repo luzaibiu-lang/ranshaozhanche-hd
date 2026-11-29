@@ -40,6 +40,15 @@ var resume_busy := false
 var lifetime_successes := 0
 var stream_packets := 0
 var stream_bytes := 0
+var stream_generation := 0
+var stream_reconnects := 0
+var last_disconnect := ""
+var last_disconnect_at := 0
+var request_fallbacks := 0
+var last_pump := 0
+var stream_grace_until := 0
+var probe_busy := false
+var next_probe := 0
 
 func _init(host: Node) -> void:
  root = host
@@ -59,7 +68,8 @@ func request(path: String, payload: Variant = null, conditional := false) -> Dic
   while not socket_ready and Time.get_ticks_msec()-start < 1200 and not closing:
    if socket_retry > Time.get_ticks_msec():break
    await root.get_tree().process_frame
-  if socket_ready:
+  # A silent stream must not consume another request timeout before REST.
+  if stream_active():
    var result := await _stream_request(path, payload, conditional, sequence)
    if not bool(result.get("_fallback", false)):return result
  return await _http_request(path, payload, conditional, sequence)
@@ -73,13 +83,14 @@ func _stream_request(path: String, payload: Variant, conditional: bool, sequence
  var id := str(sequence)
  var began := Time.get_ticks_usec()/1000000.0
  var session := token
+ var connection := socket
  var frame := {"id":id, "path":path, "payload":payload, "conditional":conditional, "etag":etag}
  stream_waiting[id] = true
  if socket.send_text(JSON.stringify(frame)) != OK:
   stream_waiting.erase(id)
   return {"_fallback":true}
  var until := Time.get_ticks_msec()+int(_timeout(path, payload)*1000)
- while not closing and token == session and socket_ready and Time.get_ticks_msec() < until:
+ while not closing and token == session and socket == connection and socket_ready and Time.get_ticks_msec() < until:
   if stream_replies.has(id):break
   await root.get_tree().process_frame
  stream_waiting.erase(id)
@@ -90,7 +101,9 @@ func _stream_request(path: String, payload: Variant, conditional: bool, sequence
  # The SAME request_id goes through REST. A server receipt resolves an
  # ambiguous lost reply without executing fire/items/chat a second time.
  if token != session or closing:return {"error":"连接已关闭", "status":0}
- _drop_stream()
+ # One missing reply is not evidence that the shared connection failed.
+ # Late replies are ignored; REST uses the SAME operation receipt identifier.
+ request_fallbacks += 1
  return {"_fallback":true}
 
 func _decode_stream(reply: Dictionary, sequence: int, began: float) -> Dictionary:
@@ -136,8 +149,11 @@ func _restore_shot(data: Dictionary) -> bool:
 func _pump() -> void:
  if closing:return
  var now := Time.get_ticks_msec()
+ var resumed := last_pump > 0 and now-last_pump > 8000
+ last_pump = now
+ if resumed:stream_grace_until = now+8000
  if socket and socket_token != token:
-  _drop_stream()
+  _drop_stream("session_changed")
   socket_retry = 0
   enabled = false
  if token.is_empty() or not enabled:return
@@ -147,17 +163,20 @@ func _pump() -> void:
   socket.inbound_buffer_size = 8*1024*1024
   socket.max_queued_packets = 128
   socket_token = token
+  stream_generation += 1
   socket_began = now
   socket_last_packet = now
   var url := endpoint.replace("https://", "wss://").replace("http://", "ws://").trim_suffix("/")+"/api/stream"
   var error := socket.connect_to_url(url, null if OS.has_feature("web") else _tls())
-  if error != OK:_drop_stream();return
+  if error != OK:_drop_stream("connect_failed");return
  socket.poll()
  var status := socket.get_ready_state()
- if status == WebSocketPeer.STATE_CLOSED or now-socket_last_packet > 16000 or not socket_ready and now-socket_began > 8000:
-  _drop_stream()
+ if status == WebSocketPeer.STATE_CLOSED:
+  _drop_stream("socket_closed_%d" % socket.get_close_code())
   return
- if status != WebSocketPeer.STATE_OPEN:return
+ if status != WebSocketPeer.STATE_OPEN:
+  if now-socket_began > 8000 and now >= stream_grace_until:_drop_stream("connect_timeout")
+  return
  if not socket.has_meta("authenticated"):
   socket.set_meta("authenticated", true)
   socket.send_text(JSON.stringify({"id":"auth", "type":"auth", "token":token}))
@@ -165,9 +184,10 @@ func _pump() -> void:
   var packet := socket.get_packet()
   stream_packets += 1
   stream_bytes += packet.size()
-  socket_last_packet = now
   var decoded: Variant = JSON.parse_string(packet.get_string_from_utf8())
   if not decoded is Dictionary:continue
+  socket_last_packet = now
+  if int(decoded.get("status",0)) > 0:_success()
   var id := str(decoded.get("id", ""))
   if id == "auth":
    if int(decoded.get("status",0)) == 200:
@@ -178,7 +198,7 @@ func _pump() -> void:
     var rejection: Dictionary = decoded.get("data", {})
     rejection.status = int(decoded.get("status",401))
     _session_error(rejection)
-    _drop_stream()
+    _drop_stream("authentication_rejected")
    continue
   if not socket_ready:continue
   if id == "heartbeat":
@@ -188,11 +208,23 @@ func _pump() -> void:
   elif id.is_empty():
    var data := _decode_stream(decoded, request_sequence, 0)
    if data.has("profile") or int(data.get("status",0)) == 401:state_received.emit(data)
+ # Drain queued packets BEFORE testing elapsed time. A suspended browser can
+ # have healthy packets waiting when its first rendering frame resumes.
+ if not socket:return
+ if not socket_ready and now-socket_began > 8000 and now >= stream_grace_until:
+  _drop_stream("authentication_timeout")
+  return
  if socket_ready and now-socket_ping >= 5000:
   socket_ping = now
   socket.send_text(JSON.stringify({"id":"heartbeat", "type":"ping"}))
+ if socket_ready and now-socket_last_packet >= 12000 and now >= stream_grace_until and now >= next_probe and not probe_busy:
+  _probe_state()
 
-func _drop_stream() -> void:
+func _drop_stream(reason := "reset") -> void:
+ if socket:
+  stream_reconnects += 1
+  last_disconnect = reason
+  last_disconnect_at = Time.get_ticks_msec()
  if socket:socket.close()
  socket = null
  socket_ready = false
@@ -205,17 +237,31 @@ func _drop_stream() -> void:
 func resume() -> void:
  etag = ""
  if token.is_empty() or not enabled or resume_busy:return
- if Time.get_ticks_msec()-socket_last_packet > 8000:
-  _drop_stream()
-  socket_retry = 0
+ stream_grace_until = Time.get_ticks_msec()+8000
  _resume_state()
 
 func _resume_state() -> void:
  resume_busy = true
  var session := token
- var data := await request("/api/state")
+ request_sequence += 1
+ var data := await _http_request("/api/state", null, false, request_sequence)
  resume_busy = false
  if token == session and data.has("profile"):state_received.emit(data)
+
+func _probe_state() -> void:
+ probe_busy = true
+ next_probe = Time.get_ticks_msec()+5000
+ var session := token
+ var connection := socket
+ request_sequence += 1
+ var data := await _http_request("/api/state", null, false, request_sequence)
+ probe_busy = false
+ if closing or token != session:return
+ if data.has("profile"):state_received.emit(data)
+ if socket == connection and socket_ready and Time.get_ticks_msec()-socket_last_packet >= 16000 and Time.get_ticks_msec() >= stream_grace_until:
+  # REST keeps the player synchronized while only the unresponsive stream is
+  # replaced. A recovered heartbeat during the probe preserves the stream.
+  _drop_stream("stream_probe_timeout" if not data.has("profile") else "stream_stale_http_healthy")
 
 func stream_active() -> bool:
  return socket_ready and Time.get_ticks_msec()-socket_last_packet < 12000
@@ -231,7 +277,7 @@ func _failure(kind: String) -> void:
 
 func health() -> Dictionary:
  var age := Time.get_ticks_msec()-last_success if last_success > 0 else 0
- return {"transport":"websocket" if stream_active() else "http", "silent_ms":age, "failures":consecutive_failures, "rtt_ms":roundi(rtt_ms), "last_failure":last_failure,"successes":lifetime_successes,"stream_packets":stream_packets,"stream_bytes":stream_bytes}
+ return {"transport":"websocket" if stream_active() else "http", "silent_ms":age, "failures":consecutive_failures, "rtt_ms":roundi(rtt_ms), "last_failure":last_failure,"successes":lifetime_successes,"stream_packets":stream_packets,"stream_bytes":stream_bytes,"stream_generation":stream_generation,"reconnects":stream_reconnects,"last_disconnect":last_disconnect,"last_disconnect_at":last_disconnect_at,"request_fallbacks":request_fallbacks,"probe_busy":probe_busy}
 
 func _http_request(path: String, payload: Variant, conditional: bool, sequence: int) -> Dictionary:
  var began := Time.get_ticks_usec()/1000000.0
