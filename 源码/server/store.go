@@ -274,29 +274,35 @@ func (s *Store) outfit(id int64, value int) (*Profile, error) {
 	}
 	return s.profile(id)
 }
-func (s *Store) reward(match string, id int64, win bool) error {
+func (s *Store) reward(match string, id int64, win bool) (int, error) {
 	tx, e := s.db.Begin()
 	if e != nil {
-		return e
+		return 0, e
 	}
 	defer tx.Rollback()
 	r, e := tx.Exec("INSERT OR IGNORE INTO rewards(match,player) VALUES(?,?)", match, id)
 	if e != nil {
-		return e
+		return 0, e
 	}
-	n, _ := r.RowsAffected()
-	if n == 0 {
-		return nil
-	}
-	gold, wins := 100, 0
-	if win {
-		gold, wins = 300, 1
-	}
-	_, e = tx.Exec("UPDATE players SET gold=gold+?,games=games+1,wins=wins+?,xp=xp+? WHERE id=?", gold, wins, gold/5, id)
+	n, e := r.RowsAffected()
 	if e != nil {
-		return e
+		return 0, e
 	}
-	return tx.Commit()
+	if n == 0 {
+		return 0, nil
+	}
+	gold, xp, wins := 1500, 20, 0
+	if win {
+		gold, xp, wins = 3000, 60, 1
+	}
+	_, e = tx.Exec("UPDATE players SET gold=gold+?,games=games+1,wins=wins+?,xp=xp+? WHERE id=?", gold, wins, xp, id)
+	if e != nil {
+		return 0, e
+	}
+	if e := tx.Commit(); e != nil {
+		return 0, e
+	}
+	return gold, nil
 }
 func (s *Store) addGold(id int64, amount int) error {
 	if amount < 0 || amount > 10000000 {

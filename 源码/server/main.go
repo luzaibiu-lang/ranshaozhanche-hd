@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-const version = "0.1.20"
+const version = "0.1.21"
 
 //go:embed gm.html
 var gmHTML string

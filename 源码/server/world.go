@@ -570,7 +570,7 @@ func (w *World) command(id int64, c Command) error {
 					face = -1
 					aim = 135
 				}
-				u := &Unit{Seat: p.Seat, Player: p.ID, Name: p.Name, Team: p.Seat / 4, Vehicle: unitID, AI: p.AI, X: spawns[i][0], Y: spawns[i][1], HP: v.HP, MaxHP: v.HP, SP: 150, Move: v.Move, Face: face, Aim: aim, Elevation: math.Trunc((v.AimMax-v.AimMin)/2) + v.AimMin}
+				u := &Unit{Seat: p.Seat, Player: p.ID, Name: p.Name, Team: p.Seat / 4, Vehicle: unitID, AI: p.AI, X: spawns[i][0], Y: spawns[i][1], HP: v.HP, MaxHP: v.HP, SP: startingSP, Move: v.Move, Face: face, Aim: aim, Elevation: math.Trunc((v.AimMax-v.AimMin)/2) + v.AimMin}
 				u.updateSlope(terrain)
 				battle.Units = append(battle.Units, u)
 				p.Returned = false
@@ -705,11 +705,8 @@ func (w *World) finish(r *Room, team int, reason string) {
 			continue
 		}
 		win := m.Seat/4 == team
-		amount := 100
-		if win {
-			amount = 300
-		}
-		if e := w.store.reward(b.ID, m.ID, win); e != nil {
+		amount, e := w.store.reward(b.ID, m.ID, win)
+		if e != nil {
 			continue
 		}
 		rewards[fmt.Sprint(m.ID)] = amount

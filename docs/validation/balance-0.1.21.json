@@ -1,0 +1,76 @@
+{
+  "server_version": "0.1.21",
+  "compatible_client_version": "0.2.10",
+  "date": "2026-11-29",
+  "scope": "Server-authoritative SP and match gold only",
+  "go_tests": {
+    "command": "go test -count=1 ./...",
+    "all_passed": true,
+    "vet_command": "go vet ./...",
+    "vet_passed": true,
+    "coverage": [
+      "100 starting SP for all participants and subsequent matches",
+      "50 recovery once per participant each round",
+      "200 SP cap",
+      "actual gold matches displayed settlement",
+      "duplicate rewards do not increase balances, games, wins or XP",
+      "AI excluded from account rewards",
+      "winner XP 60 and loser XP 20 preserved"
+    ]
+  },
+  "native_windows": {
+    "passed": true,
+    "server": "0.1.21",
+    "client": "Windows",
+    "private_desktop": true,
+    "audio": "Dummy",
+    "sp_by_turn": [
+      [
+        100,
+        100
+      ],
+      [
+        150,
+        100
+      ],
+      [
+        150,
+        150
+      ],
+      [
+        200,
+        150
+      ],
+      [
+        200,
+        200
+      ],
+      [
+        200,
+        200
+      ],
+      [
+        200,
+        200
+      ]
+    ],
+    "result_labels": [
+      "+3000 G",
+      "+1500 G"
+    ],
+    "gold_delta": [
+      3000,
+      1500
+    ],
+    "xp_delta": [
+      60,
+      20
+    ],
+    "new_match_start_sp": [
+      100,
+      100
+    ]
+  },
+  "client_code_changed": false,
+  "physical_phone_retested": false
+}

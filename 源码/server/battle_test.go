@@ -81,6 +81,7 @@ func TestCompleteRoundCountsEveryLivingParticipant(t *testing.T) {
 		b.Units = append(b.Units, &Unit{Seat: i, Player: int64(i + 1), Team: i % 4, Vehicle: 1, HP: 300, MaxHP: 300, SP: 0})
 	}
 	seen := map[int]bool{}
+	b.Units[7].SP = 180
 	for i := 0; i < 8; i++ {
 		if seen[b.Active] {
 			t.Fatal("same actor repeated within round")
@@ -95,8 +96,12 @@ func TestCompleteRoundCountsEveryLivingParticipant(t *testing.T) {
 		t.Fatal("complete round not counted")
 	}
 	for _, u := range b.Units {
-		if u.SP != 80 {
-			t.Fatal("SP recovery is not once per action")
+		want := 50
+		if u.Seat == 7 {
+			want = 200
+		}
+		if u.SP != want {
+			t.Fatalf("seat %d SP after round = %d, want %d", u.Seat, u.SP, want)
 		}
 	}
 	b.Units[0].HP = 0

@@ -9,6 +9,11 @@ import (
 	"time"
 )
 
+const (
+	startingSP     = 100
+	turnRecoverySP = 50
+)
+
 type Unit struct {
 	Seat         int     `json:"seat"`
 	Player       int64   `json:"player"`
@@ -724,7 +729,7 @@ func (b *Battle) advance() {
 	b.aiAction = nil
 	old := b.active()
 	if old != nil {
-		old.SP = min(200, old.SP+80)
+		old.SP = min(200, old.SP+turnRecoverySP)
 		old.Power = false
 		old.Double = false
 		old.ShotMode = 0

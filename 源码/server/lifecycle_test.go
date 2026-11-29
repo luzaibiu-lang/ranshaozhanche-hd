@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -55,6 +56,56 @@ func TestRememberedSessionSurvivesRestartAndLogoutRevokes(t *testing.T) {
 	}
 }
 
+func TestMatchRewardsMatchBalances(t *testing.T) {
+	s, err := openStore(filepath.Join(t.TempDir(), "rewards.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.db.Close()
+	w := &World{store: s}
+	winner, err := s.register("reward_winner", "test-password-895432")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loser, err := s.register("reward_loser", "test-password-895432")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Room{
+		Battle: &Battle{ID: "reward-test"},
+		Members: []*Member{
+			{ID: winner.ID, Seat: 0},
+			{ID: loser.ID, Seat: 4},
+			{ID: -9, Seat: 8, AI: 1},
+		},
+	}
+	w.finish(r, 0, "test")
+	shown := r.Battle.Result.Rewards
+	if len(shown) != 2 {
+		t.Fatalf("expected exactly the two human rewards, got %v", shown)
+	}
+	for _, tc := range []struct {
+		before         *Profile
+		gold, xp, wins int
+	}{{winner, 3000, 60, 1}, {loser, 1500, 20, 0}} {
+		before := tc.before
+		if got := shown[strconv.FormatInt(before.ID, 10)]; got != tc.gold {
+			t.Fatalf("player %d result gold = %d, want %d", before.ID, got, tc.gold)
+		}
+		if paid, err := s.reward(r.Battle.ID, before.ID, tc.wins == 1); err != nil || paid != 0 {
+			t.Fatalf("duplicate payout = %d, error = %v", paid, err)
+		}
+		after, err := s.profile(before.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after.Gold-before.Gold != tc.gold || after.XP-before.XP != tc.xp ||
+			after.Wins-before.Wins != tc.wins || after.Games-before.Games != 1 {
+			t.Fatalf("incorrect settlement for %s: before %+v, after %+v", before.Name, before, after)
+		}
+	}
+}
+
 func TestRoomMatchSettlementReturnAndSecondMatch(t *testing.T) {
 	s, e := openStore(filepath.Join(t.TempDir(), "match.sqlite3"))
 	if e != nil {
@@ -96,7 +147,7 @@ func TestRoomMatchSettlementReturnAndSecondMatch(t *testing.T) {
 			t.Fatal("bad match state")
 		}
 		for _, u := range battle.Units {
-			if u.SP != 150 {
+			if u.SP != 100 {
 				t.Fatal("starting SP changed")
 			}
 		}
